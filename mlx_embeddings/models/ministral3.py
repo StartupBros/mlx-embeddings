@@ -2,13 +2,9 @@ from dataclasses import dataclass, field
 
 import mlx.core as mx
 from mlx import nn
-from mlx_lm.models.ministral3 import (
-    LanguageModel,
-    _get_llama_4_attn_scale,
-)
-from mlx_lm.models.ministral3 import (
-    ModelArgs as Ministral3ModelArgs,
-)
+from mlx_lm.models.ministral3 import LanguageModel
+from mlx_lm.models.ministral3 import ModelArgs as Ministral3ModelArgs
+from mlx_lm.models.ministral3 import _get_llama_4_attn_scale
 
 from .base import BaseModelOutput, normalize_embeddings
 
