@@ -99,14 +99,20 @@ class C2LLMAttention(nn.Module):
     def __call__(self, x: mx.array, mask: Optional[mx.array] = None) -> mx.array:
         batch, length, _ = x.shape
 
-        queries = self.q_proj(x).reshape(batch, length, self.n_heads, -1).transpose(
-            0, 2, 1, 3
+        queries = (
+            self.q_proj(x)
+            .reshape(batch, length, self.n_heads, -1)
+            .transpose(0, 2, 1, 3)
         )
-        keys = self.k_proj(x).reshape(batch, length, self.n_kv_heads, -1).transpose(
-            0, 2, 1, 3
+        keys = (
+            self.k_proj(x)
+            .reshape(batch, length, self.n_kv_heads, -1)
+            .transpose(0, 2, 1, 3)
         )
-        values = self.v_proj(x).reshape(batch, length, self.n_kv_heads, -1).transpose(
-            0, 2, 1, 3
+        values = (
+            self.v_proj(x)
+            .reshape(batch, length, self.n_kv_heads, -1)
+            .transpose(0, 2, 1, 3)
         )
 
         queries = self.rope(queries)
@@ -122,9 +128,15 @@ class C2LLMAttention(nn.Module):
 class C2LLMMLP(nn.Module):
     def __init__(self, config: ModelArgs):
         super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.gate_proj = nn.Linear(
+            config.hidden_size, config.intermediate_size, bias=False
+        )
+        self.up_proj = nn.Linear(
+            config.hidden_size, config.intermediate_size, bias=False
+        )
+        self.down_proj = nn.Linear(
+            config.intermediate_size, config.hidden_size, bias=False
+        )
 
     def __call__(self, x: mx.array) -> mx.array:
         return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
@@ -151,7 +163,9 @@ class C2LLMBackbone(nn.Module):
     def __init__(self, config: ModelArgs):
         super().__init__()
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = [C2LLMDecoderLayer(config) for _ in range(config.num_hidden_layers)]
+        self.layers = [
+            C2LLMDecoderLayer(config) for _ in range(config.num_hidden_layers)
+        ]
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def __call__(self, input_ids: mx.array, attention_mask: mx.array) -> mx.array:
