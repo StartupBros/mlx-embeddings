@@ -170,6 +170,10 @@ class PPLXQwen3Model(nn.Module):
 
     def __call__(self, input_ids: mx.array, attention_mask: mx.array) -> mx.array:
         h = self.embed_tokens(input_ids)
+        # The residual stream passes 65504 on ordinary text, so float16 weights
+        # would give NaN embeddings. Run the activations in float32.
+        if h.dtype == mx.float16:
+            h = h.astype(mx.float32)
 
         # Bidirectional: keyed on columns only, so there is no causal triangle
         # and a padded ROW still attends to real tokens -- which keeps every
