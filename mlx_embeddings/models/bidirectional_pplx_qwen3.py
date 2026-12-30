@@ -1,13 +1,18 @@
 """PPLX Qwen3 bidirectional embedding model (perplexity-ai/pplx-embed-v1-4b).
 
-A stock Qwen3 decoder run with FULL bidirectional attention and mean pooling.
+A stock Qwen3 decoder run with FULL bidirectional attention, mean pooling and
+an int8 tanh quantizer.
 The upstream modeling.py is a thin subclass of transformers' Qwen3Model whose
 whole job is to force `layer.self_attn.is_causal = False` on every layer and
 OR a bidirectional mask function over the causal mask -- the net effect being
 that the causal triangle disappears and every token sees every non-padded
-token. There is no pooling in the model itself; pooling comes from the
-sentence-transformers module list, where 1_Pooling/config.json selects
-`pooling_mode_mean_tokens`.
+token. There is no pooling in the model itself; it comes from the
+sentence-transformers module list (modules.json): 1_Pooling selects
+`pooling_mode_mean_tokens`, then st_quantize.FlexibleQuantizer emits
+round(tanh(pooled) * 127). `text_embeds` is that int8 vector L2-normalized;
+`pooler_output` is the mean-pooled vector before quantization.
+For binary embeddings take `pooler_output >= 0`; int8 rounding can zero a
+small negative value.
 
 Shape notes that are easy to get wrong:
 
@@ -83,10 +88,18 @@ class PPLXAttention(nn.Module):
         self.scale = self.head_dim**-0.5
 
         bias = config.attention_bias
-        self.q_proj = nn.Linear(config.hidden_size, self.n_heads * self.head_dim, bias=bias)
-        self.k_proj = nn.Linear(config.hidden_size, self.n_kv_heads * self.head_dim, bias=bias)
-        self.v_proj = nn.Linear(config.hidden_size, self.n_kv_heads * self.head_dim, bias=bias)
-        self.o_proj = nn.Linear(self.n_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q_proj = nn.Linear(
+            config.hidden_size, self.n_heads * self.head_dim, bias=bias
+        )
+        self.k_proj = nn.Linear(
+            config.hidden_size, self.n_kv_heads * self.head_dim, bias=bias
+        )
+        self.v_proj = nn.Linear(
+            config.hidden_size, self.n_kv_heads * self.head_dim, bias=bias
+        )
+        self.o_proj = nn.Linear(
+            self.n_heads * self.head_dim, config.hidden_size, bias=False
+        )
 
         self.q_norm = nn.RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -117,9 +130,15 @@ class PPLXAttention(nn.Module):
 class PPLXMLP(nn.Module):
     def __init__(self, config: ModelArgs):
         super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.gate_proj = nn.Linear(
+            config.hidden_size, config.intermediate_size, bias=False
+        )
+        self.up_proj = nn.Linear(
+            config.hidden_size, config.intermediate_size, bias=False
+        )
+        self.down_proj = nn.Linear(
+            config.intermediate_size, config.hidden_size, bias=False
+        )
 
     def __call__(self, x: mx.array) -> mx.array:
         return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
@@ -131,7 +150,9 @@ class PPLXDecoderLayer(nn.Module):
         self.self_attn = PPLXAttention(config)
         self.mlp = PPLXMLP(config)
         self.input_layernorm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attention_layernorm = nn.RMSNorm(
+            config.hidden_size, eps=config.rms_norm_eps
+        )
 
     def __call__(self, x: mx.array, mask: Optional[mx.array] = None) -> mx.array:
         x = x + self.self_attn(self.input_layernorm(x), mask)
@@ -142,7 +163,9 @@ class PPLXQwen3Model(nn.Module):
     def __init__(self, config: ModelArgs):
         super().__init__()
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = [PPLXDecoderLayer(config) for _ in range(config.num_hidden_layers)]
+        self.layers = [
+            PPLXDecoderLayer(config) for _ in range(config.num_hidden_layers)
+        ]
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def __call__(self, input_ids: mx.array, attention_mask: mx.array) -> mx.array:
@@ -160,7 +183,7 @@ class PPLXQwen3Model(nn.Module):
 
 
 class Model(nn.Module):
-    """pplx-embed-v1-4b: bidirectional Qwen3 + mean pooling."""
+    """pplx-embed-v1: bidirectional Qwen3, mean pooling, int8 tanh quantizer."""
 
     def __init__(self, config: ModelArgs):
         super().__init__()
@@ -191,8 +214,13 @@ class Model(nn.Module):
         counts = mx.maximum(weights.sum(axis=1), 1e-9)
         pooled = summed / counts
 
+        # The reference's last module (int8 mode). tanh is not a rescale, so
+        # skipping it changes cosine scores and rankings. float32 keeps the
+        # norm of a 127-scaled vector from overflowing in float16.
+        int8 = mx.round(mx.tanh(pooled.astype(mx.float32)) * 127)
+
         return BaseModelOutput(
-            text_embeds=normalize_embeddings(pooled),
+            text_embeds=normalize_embeddings(int8).astype(pooled.dtype),
             last_hidden_state=last_hidden_state,
             pooler_output=pooled,
         )
